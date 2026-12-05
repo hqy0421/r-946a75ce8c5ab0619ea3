@@ -18,16 +18,34 @@ type SeatNote struct {
 }
 
 type RunRow struct {
-	ID          string            `json:"id"`
-	Title       string            `json:"title"`
-	Number      int               `json:"number"`
-	Start       string            `json:"starts_at,omitempty"`
-	End         string            `json:"ends_at,omitempty"`
-	Cue         string            `json:"cue,omitempty"`
-	Accompanist string            `json:"accompanist,omitempty"`
-	GapBefore   int               `json:"gap_before_seconds"`
-	Seats       []SeatNote        `json:"seats"`
-	Actions     []carry.ActionRow `json:"calls"`
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Number      int    `json:"number"`
+	Start       string `json:"starts_at,omitempty"`
+	End         string `json:"ends_at,omitempty"`
+	Cue         string `json:"cue,omitempty"`
+	Accompanist string `json:"accompanist,omitempty"`
+	GapBefore   int    `json:"gap_before_seconds"`
+	// Performed marks songs whose lineups are the frozen actual performance
+	// record rather than the newly arranged suffix.
+	Performed bool              `json:"performed,omitempty"`
+	Seats     []SeatNote        `json:"seats"`
+	Actions   []carry.ActionRow `json:"calls"`
+}
+
+// Horizon describes the live-concert boundary a runbook edition was published
+// from: songs through ThroughSongID are the actual performed prefix and songs
+// from StartSongID onward carry the new arrangement and calls.
+type Horizon struct {
+	ThroughSongID string `json:"through_song_id,omitempty"`
+	ThroughTitle  string `json:"through_title,omitempty"`
+	StartSongID   string `json:"start_song_id,omitempty"`
+	StartTitle    string `json:"start_title,omitempty"`
+	BaseRevision  int    `json:"base_revision,omitempty"`
+}
+
+func (h Horizon) empty() bool {
+	return h.ThroughSongID == "" && h.StartSongID == ""
 }
 
 type Runbook struct {
@@ -39,12 +57,33 @@ type Runbook struct {
 	Lead     string      `json:"stage_lead,omitempty"`
 	EndsAt   string      `json:"ends_at,omitempty"`
 	Score    model.Score `json:"score"`
+	Horizon  Horizon     `json:"horizon,omitempty"`
 	Songs    []RunRow    `json:"songs"`
 }
 
 func Build(p model.Program, plan model.Plan, id string, revision int, setup *Setup) (Runbook, error) {
-	work := Runbook{Program: p.Title, PlanID: id, Revision: revision, Score: plan.Score,
+	return BuildWithHorizon(p, plan, id, revision, setup, Horizon{})
+}
+
+func BuildWithHorizon(p model.Program, plan model.Plan, id string, revision int, setup *Setup, horizon Horizon) (Runbook, error) {
+	work := Runbook{Program: p.Title, PlanID: id, Revision: revision, Score: plan.Score, Horizon: horizon,
 		Songs: make([]RunRow, 0, len(p.Songs))}
+	throughIndex := p.SongIndex(horizon.ThroughSongID)
+	if horizon.ThroughSongID != "" && throughIndex < 0 {
+		return Runbook{}, fmt.Errorf("horizon song %q is absent from the program", horizon.ThroughSongID)
+	}
+	if horizon.ThroughTitle == "" && throughIndex >= 0 {
+		horizon.ThroughTitle = p.Songs[throughIndex].Title
+		work.Horizon.ThroughTitle = horizon.ThroughTitle
+	}
+	if horizon.StartSongID != "" {
+		if startIndex := p.SongIndex(horizon.StartSongID); startIndex >= 0 {
+			if horizon.StartTitle == "" {
+				horizon.StartTitle = p.Songs[startIndex].Title
+			}
+			work.Horizon.StartTitle = horizon.StartTitle
+		}
+	}
 	wait := make(map[model.Seat]string, len(plan.Gaps))
 	for _, gap := range plan.Gaps {
 		wait[gap.Seat] = gap.Reason
@@ -72,7 +111,8 @@ func Build(p model.Program, plan model.Plan, id string, revision int, setup *Set
 	}
 	for index, song := range p.Songs {
 		row := RunRow{ID: song.ID, Title: song.Title, Number: index + 1, GapBefore: song.GapBefore,
-			Seats: make([]SeatNote, 0, len(song.Chairs)), Actions: actions[index].Rows}
+			Performed: throughIndex >= 0 && index <= throughIndex,
+			Seats:     make([]SeatNote, 0, len(song.Chairs)), Actions: actions[index].Rows}
 		if track, timed := tracks[song.ID]; timed {
 			current += song.GapBefore
 			row.Start = clockText(current)

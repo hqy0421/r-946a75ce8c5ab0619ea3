@@ -22,6 +22,16 @@ type Report struct {
 	Plan     model.Plan  `json:"plan"`
 	Changes  []Change    `json:"changes"`
 	NewGaps  []model.Gap `json:"new_gaps"`
+	// Kind is "withdraw" (default for the legacy endpoint) or "return".
+	Kind string `json:"kind,omitempty"`
+	// ThroughSongID is the last song actually performed when this revision
+	// was anchored to a checkpoint; StartSongID is the first un-sung song the
+	// revised arrangement covers. Both are empty for whole-program revisions.
+	ThroughSongID string `json:"through_song_id,omitempty"`
+	StartSongID   string `json:"start_song_id,omitempty"`
+	// BaseRevision is the published edition whose lineups were frozen as the
+	// performed prefix.
+	BaseRevision int `json:"base_revision,omitempty"`
 }
 
 func Withdraw(ctx context.Context, p model.Program, current model.Plan, pins []model.Pin, absent []string, departing string) (Report, error) {

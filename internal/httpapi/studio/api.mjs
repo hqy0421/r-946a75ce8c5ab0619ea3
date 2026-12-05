@@ -40,6 +40,12 @@ export const api = {
   plan: id => json(planRoute(id)),
   runbook: (id, revision) => json(planRoute(id) + "/runbook" + revisionQuery(revision)),
   compare: (id, revision, against) => json(planRoute(id) + "/compare" + revisionQuery(revision, { against })),
+  progress: id => json(planRoute(id) + "/progress"),
+  markProgress: (id, songId) => form(planRoute(id) + "/progress", { song_id: songId }),
+  liveWithdraw: (id, singerId, startSongId) =>
+    form(planRoute(id) + "/withdrawals", { singer_id: singerId, start_song_id: startSongId }),
+  liveReturn: (id, singerId, startSongId) =>
+    form(planRoute(id) + "/returns", { singer_id: singerId, start_song_id: startSongId }),
   candidates(song, chair, id, revision) {
     const prefix = id ? planRoute(id) : "/program";
     const suffix = "/songs/" + encodeURIComponent(song) + "/chairs/" + encodeURIComponent(chair);

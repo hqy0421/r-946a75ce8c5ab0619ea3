@@ -86,6 +86,38 @@
         </div>
         <p id="stage-status" role="status"></p>
       </div>
+      <section id="live-panel" class="side-panel live-panel" hidden aria-labelledby="live-title">
+        <div class="section-title">
+          <h3 id="live-title">Mid-concert change <span class="live-zh">中场退演 / 归队</span></h3>
+          <span id="live-checkpoint-tag" class="badge checkpoint-tag">No checkpoint</span>
+        </div>
+        <div class="live-checkpoint-row field-row">
+          <label class="control">Last song actually sung
+            <select id="progress-song" name="progress_song"></select>
+          </label>
+          <button id="mark-progress" type="button">Mark checkpoint</button>
+          <p id="progress-status" class="live-status" role="status"></p>
+        </div>
+        <form id="live-change" class="live-form">
+          <div class="field-row">
+            <label class="control">Message
+              <select id="live-kind" name="kind">
+                <option value="withdraw">Withdrawal · 退演</option>
+                <option value="return">Return · 归队</option>
+              </select>
+            </label>
+            <label class="control">Singer
+              <select id="live-singer" name="singer" required></select>
+            </label>
+            <label class="control">Start song (first un-sung)
+              <select id="live-start" name="start_song_id" required></select>
+            </label>
+            <button id="live-submit" class="primary" type="submit">Publish live change</button>
+          </div>
+          <p id="live-status" class="live-status" role="status"></p>
+          <p class="note">The songs through the checkpoint keep the exact lineups that were actually sung. The start is fixed to the first un-sung song after that checkpoint, and its voice change is anchored to the frozen last actual lineup — the planner never substitutes a re-prearranged prefix.</p>
+        </form>
+      </section>
       <div id="stage-result"></div>
       <div id="stage-tools" class="desk-columns" hidden>
         <section class="side-panel">

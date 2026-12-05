@@ -14,7 +14,6 @@ import (
 	"choircarry/internal/ledger"
 	"choircarry/internal/model"
 	"choircarry/internal/planner"
-	"choircarry/internal/recovery"
 )
 
 type service struct {
@@ -41,6 +40,10 @@ func Desk(program model.Program, store *ledger.Ledger, setup *brief.Setup, noteb
 	mux.HandleFunc("POST /plans", s.issue)
 	mux.HandleFunc("GET /plans/{id}", s.getPlan)
 	mux.HandleFunc("POST /plans/{id}/withdrawals", s.withdraw)
+	mux.HandleFunc("POST /plans/{id}/revisions", s.createRevision)
+	mux.HandleFunc("POST /plans/{id}/returns", s.returnSinger)
+	mux.HandleFunc("GET /plans/{id}/progress", s.getProgress)
+	mux.HandleFunc("POST /plans/{id}/progress", s.markProgress)
 	mux.HandleFunc("GET /plans/{id}/calls/{singer}", s.calls)
 	mux.HandleFunc("GET /plans/{id}/runbook", s.runbook)
 	mux.HandleFunc("GET /plans/{id}/casting.csv", s.castingCSV)
@@ -55,10 +58,6 @@ func Desk(program model.Program, store *ledger.Ledger, setup *brief.Setup, noteb
 
 type planRequest struct {
 	Pins []model.Pin `json:"pins"`
-}
-
-type withdrawalRequest struct {
-	SingerID string `json:"singer_id"`
 }
 
 type callsResponse struct {
@@ -116,28 +115,11 @@ func (s service) getPlan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s service) withdraw(w http.ResponseWriter, r *http.Request) {
-	var input withdrawalRequest
-	if err := readJSON(w, r, &input); err != nil {
-		fail(w, http.StatusBadRequest, err)
-		return
-	}
-	entry, err := s.ledger.Get(r.PathValue("id"))
-	if err != nil {
-		storageError(w, err)
-		return
-	}
-	current, absent := entry.Current()
-	report, err := recovery.Withdraw(r.Context(), s.program, current, entry.Pins, absent, input.SingerID)
-	if err != nil {
-		fail(w, http.StatusUnprocessableEntity, err)
-		return
-	}
-	updated, err := s.ledger.Append(entry.ID, len(entry.Withdrawals), report)
-	if err != nil {
-		storageError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, updated)
+	s.handleChange(w, r, "")
+}
+
+func (s service) createRevision(w http.ResponseWriter, r *http.Request) {
+	s.handleChange(w, r, "")
 }
 
 func (s service) calls(w http.ResponseWriter, r *http.Request) {

@@ -20,6 +20,11 @@ type Options struct {
 	Pins     []model.Pin
 	Excluded []string
 	Previous *model.Plan
+	// FixedPrefix holds the lineups that were already actually performed, in
+	// program order. When non-empty the planner keeps these lineups verbatim,
+	// searches only the remaining suffix, and anchors the boundary voice
+	// change to the last frozen lineup. The prefix is never re-arranged.
+	FixedPrefix []model.Lineup
 }
 
 type state struct {
@@ -78,10 +83,23 @@ func Solve(ctx context.Context, p model.Program, options Options) (model.Plan, e
 			}
 		}
 	}
+	prefix, err := validateFixedPrefix(p, options.FixedPrefix)
+	if err != nil {
+		return model.Plan{}, err
+	}
+	firstSong := len(prefix)
 
 	s := &search{ctx: ctx, remaining: searchBudget}
-	states := []*state{{}}
-	for _, song := range p.Songs {
+	// With a frozen performed prefix the DP starts from the actual last
+	// lineup's voices, so the first un-sung song's transition is checked
+	// against the people who really sang the previous song.
+	seed := &state{}
+	if firstSong > 0 {
+		seed.voices = prefix[firstSong-1].BySinger()
+	}
+	states := []*state{seed}
+	for songIndex := firstSong; songIndex < len(p.Songs); songIndex++ {
+		song := p.Songs[songIndex]
 		lineups, err := s.arrangements(song, singers, pins, previous)
 		if err != nil {
 			return model.Plan{}, err
@@ -121,14 +139,65 @@ func Solve(ctx context.Context, p model.Program, options Options) (model.Plan, e
 			best = candidate
 		}
 	}
-	plan := model.Plan{Lineups: make([]model.Lineup, len(p.Songs)), Score: best.score}
-	for i := len(plan.Lineups) - 1; i >= 0; i-- {
-		plan.Lineups[i] = best.lineup
-		best = best.prior
+	plan := model.Plan{Score: best.score}
+	if firstSong == 0 {
+		plan.Lineups = make([]model.Lineup, len(p.Songs))
+		for i := len(plan.Lineups) - 1; i >= 0; i-- {
+			plan.Lineups[i] = best.lineup
+			best = best.prior
+		}
+	} else {
+		suffix := make([]model.Lineup, len(p.Songs)-firstSong)
+		chain := best
+		for i := len(suffix) - 1; i >= 0; i-- {
+			suffix[i] = chain.lineup
+			chain = chain.prior
+		}
+		plan.Lineups = make([]model.Lineup, 0, len(p.Songs))
+		for _, lineup := range prefix {
+			plan.Lineups = append(plan.Lineups, model.CloneLineup(lineup))
+		}
+		plan.Lineups = append(plan.Lineups, suffix...)
 	}
 	plan.Transitions = carry.Transitions(p, plan)
 	plan.Gaps = describeGaps(p, plan, singers, byID)
 	return plan, nil
+}
+
+// validateFixedPrefix checks that a frozen performed prefix aligns with the
+// leading songs of the program and returns detached copies of its lineups.
+func validateFixedPrefix(p model.Program, prefix []model.Lineup) ([]model.Lineup, error) {
+	if len(prefix) == 0 {
+		return nil, nil
+	}
+	if len(prefix) >= len(p.Songs) {
+		return nil, errors.New("fixed performed prefix covers the whole program; no un-sung song remains")
+	}
+	out := make([]model.Lineup, len(prefix))
+	for i, lineup := range prefix {
+		song := p.Songs[i]
+		if lineup.SongID != song.ID {
+			return nil, fmt.Errorf("performed prefix position %d is song %q but the program orders %q",
+				i+1, lineup.SongID, song.ID)
+		}
+		if len(lineup.Placements) != len(song.Chairs) {
+			return nil, fmt.Errorf("performed lineup for %q has %d chairs, expected %d",
+				song.ID, len(lineup.Placements), len(song.Chairs))
+		}
+		for j, place := range lineup.Placements {
+			chair := song.Chairs[j]
+			if place.ChairID != chair.ID || place.Voice != chair.Voice {
+				return nil, fmt.Errorf("performed placement for %q does not match chair %q", song.ID, chair.ID)
+			}
+			if place.SingerID != "" {
+				if _, ok := p.Singer(place.SingerID); !ok {
+					return nil, fmt.Errorf("performed lineup for %q includes unknown singer %q", song.ID, place.SingerID)
+				}
+			}
+		}
+		out[i] = model.CloneLineup(lineup)
+	}
+	return out, nil
 }
 
 func pinsBySeat(p model.Program, input []model.Pin, singers map[string]model.Singer) (map[model.Seat]string, error) {

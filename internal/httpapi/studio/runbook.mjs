@@ -21,7 +21,14 @@ function stageSong(runbook, song, showChair) {
   const card = node("article", null, { class: "panel stage-song" });
   const title = node("div", null, { class: "section-title" });
   const when = song.starts_at ? song.starts_at + " – " + song.ends_at : seconds(song.gap_before_seconds) + " before";
-  title.append(node("h3", song.number + ". " + song.title), node("span", when, { class: "badge" }));
+  const badges = node("span", null, { class: "title-badges" });
+  badges.append(node("span", when, { class: "badge" }));
+  if (song.performed) {
+    badges.append(node("span", "Sung · actual cast", { class: "badge performed-badge" }));
+  } else if (runbook.horizon?.through_song_id) {
+    badges.append(node("span", "New arrangement · new calls", { class: "badge new-badge" }));
+  }
+  title.append(node("h3", song.number + ". " + song.title), badges);
   card.append(title);
   if (song.accompanist || song.cue) {
     const cue = node("div", null, { class: "cue" });
@@ -34,8 +41,11 @@ function stageSong(runbook, song, showChair) {
     reasons[seat.gap_reason] ?? "—",
     button("Check", () => showChair(song.id, seat.chair_id, runbook.plan_id, runbook.revision), "unprinted"),
   ]);
-  card.append(table(["Chair", "Voice", "MIDI", "Singer", "Coverage", "Eligibility"], seats),
-    detail("Stage calls", callRows(song)));
+  const callsDetail = detail("Stage calls", callRows(song));
+  // The un-sung segment's fresh call positions are the whole point of the
+  // live edition: keep that call sheet open on the stage book.
+  if (runbook.horizon?.through_song_id && !song.performed) callsDetail.open = true;
+  card.append(table(["Chair", "Voice", "MIDI", "Singer", "Coverage", "Eligibility"], seats), callsDetail);
   return card;
 }
 
@@ -71,18 +81,180 @@ export function setupStage(program, showChair, refreshCatalog) {
   const form = element("withdraw");
   const singer = form.elements.singer;
   const withdrawButton = form.querySelector("button");
+  const livePanel = element("live-panel");
+  const progressSong = element("progress-song");
+  const markProgressButton = element("mark-progress");
+  const progressStatus = element("progress-status");
+  const liveForm = element("live-change");
+  const liveKind = element("live-kind");
+  const liveSinger = element("live-singer");
+  const liveStart = element("live-start");
+  const liveSubmit = element("live-submit");
+  const liveStatus = element("live-status");
+  const checkpointTag = element("live-checkpoint-tag");
   let catalog = [];
   let current = null;
+  let liveEntry = null;
+  let liveLatest = 0;
+  let liveBusy = false;
   let opening = 0;
   let checking = 0;
   let busy = false;
   const notes = crewNotes();
 
+  function songTitle(id) {
+    return program.songs.find(song => song.id === id)?.title ?? id;
+  }
+
+  function latestExcluded(entry) {
+    return new Set(entry.withdrawals.at(-1)?.excluded ?? []);
+  }
+
+  function renderCheckpointTag() {
+    const lastID = liveEntry?.progress?.last_song_id ?? "";
+    if (lastID) {
+      checkpointTag.textContent = "Checkpoint: " + songTitle(lastID);
+      checkpointTag.classList.add("is-set");
+    } else {
+      checkpointTag.textContent = "No checkpoint yet";
+      checkpointTag.classList.remove("is-set");
+    }
+  }
+
+  function populateLiveSingers() {
+    const excluded = latestExcluded(liveEntry ?? { withdrawals: [] });
+    const mode = liveKind.value;
+    const roster = program.singers.filter(member =>
+      mode === "return" ? excluded.has(member.id) : !excluded.has(member.id));
+    choices(liveSinger, roster.map(member => [member.id, member.name]));
+    return roster.length;
+  }
+
+  function populateLiveStart() {
+    const lastID = liveEntry?.progress?.last_song_id ?? "";
+    const through = program.songs.findIndex(song => song.id === lastID);
+    if (!liveEntry?.progress || through < 0) {
+      choices(liveStart, [["", "Mark the last sung song first"]]);
+      liveStart.disabled = true;
+      return false;
+    }
+    const firstUnsung = program.songs[through + 1];
+    if (!firstUnsung) {
+      choices(liveStart, [["", "Program complete — no un-sung song"]]);
+      liveStart.disabled = true;
+      return false;
+    }
+    choices(liveStart, [[firstUnsung.id, (through + 2) + ". " + firstUnsung.title + " — first un-sung"]]);
+    liveStart.disabled = false;
+    return true;
+  }
+
+  function syncLiveControls(viewedRevision) {
+    const onLatest = viewedRevision === liveLatest;
+    const hasCheckpoint = Boolean(liveEntry?.progress?.last_song_id);
+    const singerCount = liveSinger.options.length;
+    markProgressButton.disabled = liveBusy || !current;
+    liveSubmit.disabled = liveBusy || !current || !onLatest || !hasCheckpoint ||
+      liveStart.disabled || singerCount === 0 || !liveSinger.value;
+    if (!onLatest && current) {
+      status(liveStatus, "The live desk publishes on the latest edition (" + edition(liveLatest) +
+        "). Switch the Edition selector back to it to send a withdrawal or return.");
+    }
+  }
+
+  function populateLivePanel(entry, viewedRevision) {
+    liveEntry = entry;
+    liveLatest = entry.withdrawals.length;
+    choices(progressSong,
+      [["", "Choose the last song actually sung…"],
+        ...program.songs.map((song, index) => [song.id, (index + 1) + ". " + song.title])],
+      entry.progress?.last_song_id ?? "");
+    renderCheckpointTag();
+    populateLiveStart();
+    populateLiveSingers();
+    syncLiveControls(viewedRevision);
+  }
+
+  async function markCheckpoint() {
+    if (liveBusy || !current) return;
+    const songID = progressSong.value;
+    if (!songID) {
+      status(progressStatus, "Choose the last song that was actually sung.", true);
+      return;
+    }
+    liveBusy = true;
+    syncLiveControls(current.revision);
+    status(progressStatus, "Freezing the lineups actually performed…");
+    try {
+      const updated = await api.markProgress(current.plan_id, songID);
+      await refreshCatalog();
+      await open(current.plan_id, updated.withdrawals.length);
+      status(progressStatus, "Checkpoint after “" + songTitle(songID) +
+        "” saved; its performed cast is frozen and will not be re-planned.");
+    } catch (error) {
+      status(progressStatus, error.message, true);
+      if (error.status === 409 && selector.value === current.plan_id) {
+        await refreshCatalog();
+        await open(current.plan_id);
+      }
+    } finally {
+      liveBusy = false;
+      syncLiveControls(current?.revision ?? liveLatest);
+    }
+  }
+
+  async function submitLiveChange(event) {
+    event.preventDefault();
+    if (liveBusy || !current || liveSubmit.disabled) return;
+    const id = current.plan_id;
+    const kind = liveKind.value;
+    const singerID = liveSinger.value;
+    const startID = liveStart.value;
+    if (!singerID || !startID) return;
+    const person = singerName(program, singerID);
+    const message = "Publish " + person + "'s " +
+      (kind === "return" ? "return (归队)" : "withdrawal (退演)") +
+      " starting at “" + songTitle(startID) + "”? The performed prefix stays exactly as sung.";
+    if (!window.confirm(message)) return;
+    liveBusy = true;
+    syncLiveControls(current.revision);
+    status(liveStatus, "Re-arranging the un-sung segment from the frozen actual lineup…");
+    try {
+      const updated = kind === "return"
+        ? await api.liveReturn(id, singerID, startID)
+        : await api.liveWithdraw(id, singerID, startID);
+      await refreshCatalog();
+      await open(id, updated.withdrawals.length);
+      const outcome = kind === "return" ? " has returned to" : " has withdrawn from";
+      status(liveStatus, person + outcome + " “" + songTitle(startID) + "”. " +
+        edition(updated.withdrawals.length) +
+        " is published: the stage book shows the new calls for the un-sung segment and the original cast of the performed songs.");
+    } catch (error) {
+      status(liveStatus, error.message, true);
+      if (error.status === 409 && selector.value === id) {
+        await refreshCatalog();
+        await open(id);
+      }
+    } finally {
+      liveBusy = false;
+      syncLiveControls(current?.revision ?? liveLatest);
+    }
+  }
+
+  markProgressButton.addEventListener("click", markCheckpoint);
+  liveKind.addEventListener("change", () => {
+    populateLiveSingers();
+    syncLiveControls(current?.revision ?? liveLatest);
+  });
+  liveForm.addEventListener("submit", submitLiveChange);
+
   function disableOutputs() {
     castCSV.hidden = cueCSV.hidden = true;
     print.disabled = true;
     element("stage-tools").hidden = true;
+    livePanel.hidden = true;
     current = null;
+    liveEntry = null;
     output.replaceChildren();
     notes.close();
   }
@@ -95,6 +267,19 @@ export function setupStage(program, showChair, refreshCatalog) {
     if (!entries.length) status(notice, "Publish a lineup to open its stage book.");
   }
 
+  function horizonBanner(run) {
+    const horizon = run.horizon;
+    if (!horizon?.through_song_id) return null;
+    const banner = node("div", null, { class: "horizon-banner", id: "horizon-banner" });
+    banner.append(node("strong", "Live boundary · checkpoint"));
+    const performed = horizon.through_title || horizon.through_song_id;
+    const start = horizon.start_title || horizon.start_song_id || "the next song";
+    banner.append(node("p", "Songs through “" + performed +
+      "” are the exact lineups actually sung and stay unchanged. The un-sung segment from “" + start +
+      "” shows the new positions and calls, anchored to that frozen last actual lineup."));
+    return banner;
+  }
+
   function display() {
     if (!current) return;
     const activeSong = songs.value;
@@ -105,7 +290,11 @@ export function setupStage(program, showChair, refreshCatalog) {
     const facts = [current.venue, current.day, current.stage_lead ? "Stage lead " + current.stage_lead : null,
       current.ends_at ? "Expected end " + current.ends_at : null].filter(Boolean);
     if (facts.length) cover.append(node("p", facts.join(" · "), { class: "note" }));
-    output.replaceChildren(cover, scoreStrip(current.score), ...songsToDraw.map(song => stageSong(current, song, showChair)));
+    const children = [cover];
+    const banner = horizonBanner(current);
+    if (banner) children.push(banner);
+    children.push(scoreStrip(current.score), ...songsToDraw.map(song => stageSong(current, song, showChair)));
+    output.replaceChildren(...children);
     castCSV.href = api.casting(current.plan_id, current.revision, activeSong);
     cueCSV.href = api.cues(current.plan_id, current.revision);
     castCSV.hidden = cueCSV.hidden = false;
@@ -155,6 +344,8 @@ export function setupStage(program, showChair, refreshCatalog) {
       status(notice, number === latest ? "Viewing the latest edition." : "Viewing a previous edition.");
       element("stage-context").textContent = id + " · " + edition(number);
       element("stage-tools").hidden = false;
+      livePanel.hidden = false;
+      populateLivePanel(snapshot, number);
       display();
       notes.open(run);
       await changeComparison();

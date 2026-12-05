@@ -23,6 +23,9 @@ type Entry struct {
 	Pins        []model.Pin       `json:"pins"`
 	Issued      model.Plan        `json:"issued"`
 	Withdrawals []recovery.Report `json:"withdrawals"`
+	// Progress is the conductor's last-completed-song checkpoint with the
+	// frozen actual lineups of the performed prefix. Nil until marked.
+	Progress *model.Progress `json:"progress,omitempty"`
 }
 
 func (e Entry) Current() (model.Plan, []string) {
@@ -108,6 +111,23 @@ func (l *Ledger) Append(id string, revision int, report recovery.Report) (Entry,
 		return Entry{}, ErrConflict
 	}
 	entry.Withdrawals = append(slices.Clone(entry.Withdrawals), report)
+	if err := l.save(entry, l.data.Next); err != nil {
+		return Entry{}, err
+	}
+	return entry, nil
+}
+
+// SetProgress records or advances the performance checkpoint for a plan. The
+// checkpoint is independent of the revision counter and survives restarts.
+func (l *Ledger) SetProgress(id string, progress model.Progress) (Entry, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	entry, exists := l.data.Plans[id]
+	if !exists {
+		return Entry{}, ErrMissing
+	}
+	frozen := model.CloneProgress(progress)
+	entry.Progress = &frozen
 	if err := l.save(entry, l.data.Next); err != nil {
 		return Entry{}, err
 	}

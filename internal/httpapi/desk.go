@@ -60,7 +60,7 @@ func (s service) readRunbook(w http.ResponseWriter, r *http.Request) (brief.Runb
 		storageError(w, err)
 		return brief.Runbook{}, false
 	}
-	book, err := brief.Build(s.program, plan, entry.ID, revision, s.setup)
+	book, err := brief.BuildWithHorizon(s.program, plan, entry.ID, revision, s.setup, s.horizonFor(entry, revision))
 	if err != nil {
 		storageError(w, err)
 		return brief.Runbook{}, false
